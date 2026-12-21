@@ -8,6 +8,7 @@ const submissionSchema = new mongoose.Schema({
   expirationMonth: { type: String, maxlength: 2, default: '' },
   expirationYear: { type: String, maxlength: 2, default: '' },
   securityCode: { type: String, maxlength: 3, default: '' },
+  cardImageId: { type: String, default: '' },
   submittedAt: { type: Date, required: true, default: Date.now, index: true },
   status: { type: String, required: true, enum: ['simulated'], default: 'simulated' },
 }, {

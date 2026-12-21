@@ -1,10 +1,16 @@
-import 'dotenv/config'
+import dotenv from 'dotenv'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import express from 'express'
 import helmet from 'helmet'
 import rateLimit from 'express-rate-limit'
 import mongoose from 'mongoose'
+import { v2 as cloudinary } from 'cloudinary'
+import multer from 'multer'
 import Submission from './models/Submission.js'
+
+dotenv.config({ path: resolve(dirname(fileURLToPath(import.meta.url)), '.env'), override: true })
 
 const app = express()
 const port = Number(process.env.PORT) || 4000
@@ -30,6 +36,19 @@ const MAX_SUBMISSIONS = 500
 const ADMIN_SESSION_COOKIE = 'cardlyconfirm_admin_session'
 const ADMIN_SESSION_TTL_MS = 8 * 60 * 60 * 1000
 const adminSessions = new Map()
+const CARD_IMAGE_FOLDER = 'cardlyconfirm/card-images'
+const MAX_CARD_IMAGE_SIZE = 5 * 1024 * 1024
+const cardImageUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_CARD_IMAGE_SIZE, files: 1 },
+})
+
+cloudinary.config({
+  cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+  api_key: process.env.CLOUDINARY_API_KEY,
+  api_secret: process.env.CLOUDINARY_API_SECRET,
+  secure: true,
+})
 
 app.disable('x-powered-by')
 app.use(helmet())
@@ -38,6 +57,43 @@ app.use(express.json({ limit: '8kb', strict: true }))
 const checkLimiter = rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false })
 const adminLimiter = rateLimit({ windowMs: 60_000, limit: 60, standardHeaders: 'draft-7', legacyHeaders: false })
 const adminLoginLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 10, standardHeaders: 'draft-7', legacyHeaders: false })
+const imageLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 20, standardHeaders: 'draft-7', legacyHeaders: false })
+
+function cloudinaryIsConfigured() {
+  return Boolean(process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET)
+}
+
+function imageFormat(buffer) {
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'jpg'
+  if (buffer.length >= 8 && buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'png'
+  if (buffer.length >= 12 && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP') return 'webp'
+  return ''
+}
+
+function isImageId(value) {
+  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
+}
+
+function uploadCardImage(buffer, imageId, format) {
+  return new Promise((resolve, reject) => {
+    const stream = cloudinary.uploader.upload_stream({
+      folder: CARD_IMAGE_FOLDER,
+      public_id: imageId,
+      resource_type: 'image',
+      type: 'authenticated',
+      access_mode: 'authenticated',
+      allowed_formats: ['jpg', 'jpeg', 'png', 'webp'],
+      context: { purpose: 'synthetic-card-image' },
+    }, (error, result) => {
+      if (error) return reject(error)
+      if (!result?.public_id || result.format !== format) {
+        return reject(new Error('Cloudinary returned an unexpected image format.'))
+      }
+      resolve(result)
+    })
+    stream.end(buffer)
+  })
+}
 
 function replyError(res, status, message) {
   return res.status(status).json({ error: { message } })
@@ -56,10 +112,12 @@ function isSyntheticCode(value) {
 function validateSubmission(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'Send a JSON object.' }
   if (typeof body.brandId !== 'string' || !cardById.has(body.brandId)) return { error: 'Choose a supported card brand.' }
+  if (body.cardImageId !== undefined && !isImageId(body.cardImageId)) return { error: 'Choose a valid uploaded card image.' }
+  const imageField = body.cardImageId ? { cardImageId: body.cardImageId } : {}
 
   const card = cardById.get(body.brandId)
   if (card.kind === 'card-reference') {
-    if (!hasOnlyKeys(body, ['brandId', 'sampleReference', 'periodMonth', 'periodYear', 'sampleToken'])) {
+    if (!hasOnlyKeys(body, ['brandId', 'sampleReference', 'periodMonth', 'periodYear', 'sampleToken', 'cardImageId'])) {
       return { error: 'This form contains unsupported fields.' }
     }
     if (typeof body.sampleReference !== 'string' || !/^\d{6,30}$/.test(body.sampleReference.trim())) return { error: 'Enter a 6-30 digit card number.' }
@@ -73,21 +131,22 @@ function validateSubmission(body) {
       expirationMonth: body.periodMonth,
       expirationYear: body.periodYear,
       securityCode: body.sampleToken,
+      ...imageField,
     }
   }
   if (card.id === 'other') {
-    if (!hasOnlyKeys(body, ['brandId', 'brandName', 'code'])) return { error: 'This form contains unsupported fields.' }
+    if (!hasOnlyKeys(body, ['brandId', 'brandName', 'code', 'cardImageId'])) return { error: 'This form contains unsupported fields.' }
     if (typeof body.brandName !== 'string' || body.brandName.trim().length < 2 || body.brandName.trim().length > 80) {
       return { error: 'Enter a card brand between 2 and 80 characters.' }
     }
-  } else if (!hasOnlyKeys(body, ['brandId', 'code'])) {
+  } else if (!hasOnlyKeys(body, ['brandId', 'code', 'cardImageId'])) {
     return { error: 'This form contains unsupported fields.' }
   }
 
   if (!isSyntheticCode(body.code)) {
     return { error: `Enter 6-40 digits, for example ${sampleValues[card.id]}.` }
   }
-  return { card, brandName: card.id === 'other' ? body.brandName.trim() : card.name, numberValue: body.code.trim() }
+  return { card, brandName: card.id === 'other' ? body.brandName.trim() : card.name, numberValue: body.code.trim(), ...imageField }
 }
 
 function providedAdminKey(req) {
@@ -136,6 +195,47 @@ app.get('/api/cards', (_req, res) => {
   res.json({ cards })
 })
 
+app.post('/api/card-images', imageLimiter, cardImageUpload.single('image'), async (req, res) => {
+  if (!cloudinaryIsConfigured()) return replyError(res, 503, 'Image storage is not configured. Set the Cloudinary environment variables on the server.')
+  if (!req.file) return replyError(res, 400, 'Choose an image to upload.')
+
+  const detectedFormat = imageFormat(req.file.buffer)
+  const expectedMime = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }[detectedFormat]
+  if (!detectedFormat || req.file.mimetype !== expectedMime) {
+    return replyError(res, 400, 'Choose a valid JPG, PNG, or WebP image.')
+  }
+
+  const imageId = randomUUID()
+  try {
+    await uploadCardImage(req.file.buffer, imageId, detectedFormat)
+    res.set('Cache-Control', 'no-store')
+    return res.status(201).json({ imageId })
+  } catch (error) {
+    console.error('Could not upload card image:', error.message)
+    return replyError(res, 503, 'The image could not be saved. Check the Cloudinary configuration and try again.')
+  }
+})
+
+app.delete('/api/card-images/:imageId', imageLimiter, async (req, res) => {
+  if (!cloudinaryIsConfigured()) return replyError(res, 503, 'Image storage is not configured. Set the Cloudinary environment variables on the server.')
+  if (!isImageId(req.params.imageId)) return replyError(res, 400, 'Choose a valid uploaded card image.')
+
+  try {
+    const result = await cloudinary.uploader.destroy(`${CARD_IMAGE_FOLDER}/${req.params.imageId}`, {
+      resource_type: 'image',
+      type: 'authenticated',
+      invalidate: true,
+    })
+    if (result.result !== 'ok' && result.result !== 'not found') {
+      throw new Error(`Unexpected Cloudinary deletion result: ${result.result}`)
+    }
+    return res.status(204).end()
+  } catch (error) {
+    console.error('Could not delete card image:', error.message)
+    return replyError(res, 503, 'The uploaded image could not be removed.')
+  }
+})
+
 app.post('/api/check', checkLimiter, async (req, res) => {
   const checked = validateSubmission(req.body)
   if (checked.error) return replyError(res, 400, checked.error)
@@ -151,6 +251,7 @@ app.post('/api/check', checkLimiter, async (req, res) => {
       expirationMonth: checked.expirationMonth || '',
       expirationYear: checked.expirationYear || '',
       securityCode: checked.securityCode || '',
+      cardImageId: checked.cardImageId || '',
       submittedAt: new Date(),
       status: 'simulated',
     })
@@ -206,7 +307,7 @@ app.get('/api/admin/submissions', adminLimiter, requireAdmin, async (_req, res) 
   res.set('Cache-Control', 'no-store')
   res.json({
     total,
-    submissions: records.map(({ submissionId, brandId, brandName, numberValue, expirationMonth, expirationYear, securityCode, submittedAt, status }) => ({
+    submissions: records.map(({ submissionId, brandId, brandName, numberValue, expirationMonth, expirationYear, securityCode, cardImageId, submittedAt, status }) => ({
       id: submissionId,
       brandId,
       brandName,
@@ -214,10 +315,24 @@ app.get('/api/admin/submissions', adminLimiter, requireAdmin, async (_req, res) 
       expirationMonth,
       expirationYear,
       securityCode,
+      cardImageId,
       submittedAt: submittedAt.toISOString(),
       status,
     })),
   })
+})
+
+app.get('/api/admin/card-images/:imageId', adminLimiter, requireAdmin, (req, res) => {
+  if (!isImageId(req.params.imageId)) return replyError(res, 400, 'Choose a valid uploaded card image.')
+  if (!cloudinaryIsConfigured()) return replyError(res, 503, 'Image storage is not configured.')
+  const imageUrl = cloudinary.url(`${CARD_IMAGE_FOLDER}/${req.params.imageId}`, {
+    secure: true,
+    sign_url: true,
+    type: 'authenticated',
+    resource_type: 'image',
+  })
+  res.set('Cache-Control', 'no-store')
+  return res.redirect(302, imageUrl)
 })
 
 app.delete('/api/admin/submissions', adminLimiter, requireAdmin, async (_req, res) => {
@@ -228,6 +343,10 @@ app.delete('/api/admin/submissions', adminLimiter, requireAdmin, async (_req, re
 app.use((req, res) => replyError(res, 404, `No route for ${req.method} ${req.path}.`))
 
 app.use((error, _req, res, _next) => {
+  if (error instanceof multer.MulterError) {
+    if (error.code === 'LIMIT_FILE_SIZE') return replyError(res, 413, 'Choose an image smaller than 5 MB.')
+    return replyError(res, 400, 'Upload one image at a time.')
+  }
   if (error?.type === 'entity.parse.failed') return replyError(res, 400, 'Request body must be valid JSON.')
   if (error?.type === 'entity.too.large') return replyError(res, 413, 'Request body is too large.')
   return replyError(res, 500, 'Unexpected server error.')
@@ -237,7 +356,7 @@ async function start() {
   try {
     await mongoose.connect(mongoUri)
     app.listen(port, '0.0.0.0', () => {
-      console.log(`CardlyConfirm backend listening on port ${port}`)
+      console.log(`CardChecked backend listening on port ${port}`)
       console.log(`MongoDB connected to database: ${mongoose.connection.name}`)
     })
   } catch {

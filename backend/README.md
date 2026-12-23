@@ -46,7 +46,7 @@ Gift card request:
 ```
 
 Visa, Vanilla, and HOKD synthetic sample request:
-Any 6-30 digit number, month 01-12, two-digit year, and exactly 3-digit code are accepted.
+Any 6-30 character card number, month 01-12, two-digit year, and exactly 3-digit code are accepted. Gift card codes can contain text and numbers and must be 6-40 characters long.
 
 ```json
 {

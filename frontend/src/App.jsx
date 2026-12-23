@@ -280,15 +280,15 @@ export default function App() {
     const e = {}
     if (uploadedImage && !imageId) e.imageUpload = 'Wait for the image upload to finish or remove the image before continuing.'
     if (selected?.kind === 'card-reference') {
-      if (!/^\d{6,30}$/.test((values.sampleReference || '').trim())) e.sampleReference = `Enter 6-30 digits, for example ${sampleValues[selected.id]}.`
+      if ((values.sampleReference || '').trim().length < 6 || (values.sampleReference || '').trim().length > 30) e.sampleReference = `Enter 6-30 characters, for example ${sampleValues[selected.id]}.`
       if (!/^(0[1-9]|1[0-2])$/.test(values.periodMonth || '')) e.periodMonth = 'Enter a month from 01 to 12.'
       if (!/^\d{2}$/.test(values.periodYear || '')) e.periodYear = 'Enter a two-digit year.'
       if (!/^\d{3}$/.test(values.sampleToken || '')) e.sampleToken = 'Enter exactly 3 digits.'
     } else {
       const needs = selected?.kind === 'other' ? ['brand', 'code'] : ['code']
       needs.forEach(k => { if (!values[k]?.trim()) e[k] = 'This field is required.' })
-      if (values.code && !/^\d{6,40}$/.test(values.code.trim())) {
-        e.code = `Sample only: enter 6-40 digits, for example ${sampleValues[selected.id]}.`
+      if (values.code && (values.code.trim().length < 6 || values.code.trim().length > 40)) {
+        e.code = `Sample only: enter 6-40 characters, for example ${sampleValues[selected.id]}.`
       }
       if (values.brand && values.brand.trim().length < 2) e.brand = 'Enter at least 2 characters.'
     }
@@ -378,7 +378,7 @@ export default function App() {
               {errors.imageUpload && <span className="field-error" role="alert">{errors.imageUpload}</span>}
             </div>
             {selected.kind === 'card-reference' ? <>
-              <Field id="sampleReference" label="Card number" type="text" placeholder={sampleValues[selected.id]} maxLength={30} inputMode="numeric" pattern="[0-9]*" autoComplete="off" value={values.sampleReference || ''} error={errors.sampleReference} onChange={e => update('sampleReference', e.target.value.replace(/\D/g, '').slice(0, 30))} />
+              <Field id="sampleReference" label="Card number" type="text" placeholder={sampleValues[selected.id]} maxLength={30} inputMode="text" autoComplete="off" value={values.sampleReference || ''} error={errors.sampleReference} onChange={e => update('sampleReference', e.target.value.slice(0, 30))} />
               <div className="expiration-grid">
                 <Field id="periodMonth" label="Month" type="text" placeholder="12" maxLength={2} inputMode="numeric" pattern="[0-9]*" autoComplete="off" value={values.periodMonth || ''} error={errors.periodMonth} hint="01 to 12" onChange={e => update('periodMonth', e.target.value.replace(/\D/g, '').slice(0, 2))} />
                 <Field id="periodYear" label="Year" type="text" placeholder="30" maxLength={2} inputMode="numeric" pattern="[0-9]*" autoComplete="off" value={values.periodYear || ''} error={errors.periodYear} hint="Two-digit year" onChange={e => update('periodYear', e.target.value.replace(/\D/g, '').slice(0, 2))} />
@@ -386,7 +386,7 @@ export default function App() {
               <Field id="sampleToken" label="CVV" type="password" placeholder="123" maxLength={3} inputMode="numeric" pattern="[0-9]*" autoComplete="off" value={values.sampleToken || ''} error={errors.sampleToken} onChange={e => update('sampleToken', e.target.value.replace(/\D/g, '').slice(0, 3))} />
             </> : <>
               {selected.kind === 'other' && <Field id="brand" label="Card brand" placeholder="e.g. Bookshop, local store…" autoComplete="organization" value={values.brand || ''} error={errors.brand} onChange={e => update('brand', e.target.value)} />}
-              <Field id="code" label="Gift Card Code" type="text" placeholder={sampleValues[selected.id]} maxLength={40} inputMode="numeric" pattern="[0-9]*" autoComplete="off" value={values.code || ''} error={errors.code} onChange={e => update('code', e.target.value.replace(/\D/g, '').slice(0, 40))} />
+              <Field id="code" label="Gift Card Code" type="text" placeholder={sampleValues[selected.id]} maxLength={40} inputMode="text" autoComplete="off" value={values.code || ''} error={errors.code} onChange={e => update('code', e.target.value.slice(0, 40))} />
             </>}
             {result && <div className="result-box" role="status"><span className="result-check"><Check size={17} /></span><div><strong>{result.title}</strong></div></div>}
             <div className="form-actions"><button type="submit" className="button button-orange" disabled={loading || imageUploading}>{loading ? <><span className="spinner" /> Running sample…</> : <>Check Card <ArrowRight size={16} /></>}</button><button type="button" className="reset-button" onClick={reset} disabled={loading || imageUploading}><RotateCcw size={15} /> Reset form</button></div>

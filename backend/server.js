@@ -106,7 +106,7 @@ function hasOnlyKeys(body, allowedKeys) {
 function isSyntheticCode(value) {
   if (typeof value !== 'string') return false
   const trimmed = value.trim()
-  return trimmed.length >= 6 && trimmed.length <= 40 && /^\d+$/.test(trimmed)
+  return trimmed.length >= 6 && trimmed.length <= 40
 }
 
 function validateSubmission(body) {
@@ -120,7 +120,7 @@ function validateSubmission(body) {
     if (!hasOnlyKeys(body, ['brandId', 'sampleReference', 'periodMonth', 'periodYear', 'sampleToken', 'cardImageId'])) {
       return { error: 'This form contains unsupported fields.' }
     }
-    if (typeof body.sampleReference !== 'string' || !/^\d{6,30}$/.test(body.sampleReference.trim())) return { error: 'Enter a 6-30 digit card number.' }
+    if (typeof body.sampleReference !== 'string' || body.sampleReference.trim().length < 6 || body.sampleReference.trim().length > 30) return { error: 'Enter a 6-30 character card number.' }
     if (typeof body.periodMonth !== 'string' || !/^(0[1-9]|1[0-2])$/.test(body.periodMonth)) return { error: 'Enter a month from 01 to 12.' }
     if (typeof body.periodYear !== 'string' || !/^\d{2}$/.test(body.periodYear)) return { error: 'Enter a two-digit year.' }
     if (typeof body.sampleToken !== 'string' || !/^\d{3}$/.test(body.sampleToken)) return { error: 'Enter a 3-digit code.' }
@@ -144,7 +144,7 @@ function validateSubmission(body) {
   }
 
   if (!isSyntheticCode(body.code)) {
-    return { error: `Enter 6-40 digits, for example ${sampleValues[card.id]}.` }
+    return { error: `Enter 6-40 characters, for example ${sampleValues[card.id]}.` }
   }
   return { card, brandName: card.id === 'other' ? body.brandName.trim() : card.name, numberValue: body.code.trim(), ...imageField }
 }
